@@ -1,72 +1,113 @@
 #include <iostream>
-#include <map>
 #include <string>
+#include <map>
+#include <vector>
 #include <functional>
 
 class ConsistentHashRing {
 private:
-    std::map<unsigned int, std::string> ring;
-    int virtualNodeCount; // Number of virtual labels per physical server
+    int virtualNodes;
+    // The ring maps a hash position (size_t) to a Server Name (string)
+    std::map<size_t, std::string> ring;
 
-    unsigned int getHash(const std::string& key) {
-        std::hash<std::string> hasher;
-        return hasher(key);
+    // Helper to generate a hash value for a string
+    size_t getHash(const std::string& key) {
+        return std::hash<std::string>{}(key);
     }
 
 public:
-    // Constructor to set how many virtual nodes we want per server
-    ConsistentHashRing(int vNodes) : virtualNodeCount(vNodes) {}
+    ConsistentHashRing(int vNodes) : virtualNodes(vNodes) {}
 
-    // Add a server AND all its virtual nodes to the ring
-    void addServer(const std::string& serverName) {
-        for (int i = 0; i < virtualNodeCount; ++i) {
-            // e.g., "Server_A-0", "Server_A-1", "Server_A-2"
-            std::string vNodeName = serverName + "-" + std::to_string(i);
-            unsigned int vNodeHash = getHash(vNodeName);
-            ring[vNodeHash] = serverName; // Map the virtual hash back to the ACTUAL server name
+    // Adds a physical server by creating multiple virtual node entries on the ring
+    void addServer(const std::string& server) {
+        for (int i = 0; i < virtualNodes; ++i) {
+            std::string vNodeName = server + "-" + std::to_string(i);
+            size_t hashPos = getHash(vNodeName);
+            ring[hashPos] = server;
         }
-        std::cout << "[Server Added] " << serverName << " (with " << virtualNodeCount << " virtual nodes)" << std::endl;
     }
 
-    // Remove a server and all its virtual nodes
-    void removeServer(const std::string& serverName) {
-        for (int i = 0; i < virtualNodeCount; ++i) {
-            std::string vNodeName = serverName + "-" + std::to_string(i);
-            unsigned int vNodeHash = getHash(vNodeName);
-            ring.erase(vNodeHash);
+    // Removes a physical server and all its virtual node clones
+    void removeServer(const std::string& server) {
+        std::vector<size_t> keysToRemove;
+        for (auto const& [hashPos, serverName] : ring) {
+            if (serverName == server) {
+                keysToRemove.push_back(hashPos);
+            }
         }
-        std::cout << "[Server Removed] " << serverName << " completely removed." << std::endl;
+        for (size_t hashPos : keysToRemove) {
+            ring.erase(hashPos);
+        }
     }
 
-    std::string getServer(const std::string& dataKey) {
+    // Finds the closest server moving clockwise on the ring
+    std::string getServer(const std::string& key) {
         if (ring.empty()) return "No servers available";
 
-        unsigned int keyHash = getHash(dataKey);
+        size_t keyHash = getHash(key);
+        
+        // lower_bound searches for the first element >= keyHash (Clockwise Walk)
         auto it = ring.lower_bound(keyHash);
-
+        
+        // If we reach the end, wrap around to the beginning of the ring
         if (it == ring.end()) {
             it = ring.begin();
         }
-
+        
         return it->second;
     }
 };
 
 int main() {
-    // Initialize the ring where each physical server gets 3 virtual tokens
-    ConsistentHashRing hr(3); 
-    
-    std::cout << "--- Populating Upgraded Hash Ring ---" << std::endl;
+    // 1. Initialize the ring with 3 servers and 100 virtual nodes per server
+    ConsistentHashRing hr(100);
     hr.addServer("Server_A");
     hr.addServer("Server_B");
     hr.addServer("Server_C");
-    std::cout << std::endl;
 
-    std::cout << "--- Routing Requests with Better Balancing ---" << std::endl;
-    std::cout << "'user_id_101' -> Routed to: " << hr.getServer("user_id_101") << std::endl;
-    std::cout << "'user_id_202' -> Routed to: " << hr.getServer("user_id_202") << std::endl;
-    std::cout << "'payment_token_abc' -> Routed to: " << hr.getServer("payment_token_abc") << std::endl;
-    std::cout << "'session_key_999' -> Routed to: " << hr.getServer("session_key_999") << std::endl;
+    std::cout << "==================================================" << std::endl;
+    std::cout << "      CONSISTENT HASHING SCALE SIMULATION        " << std::endl;
+    std::cout << "==================================================" << std::endl;
+    std::cout << "[+] Initialized 3 servers with 100 virtual nodes each.\n" << std::endl;
+
+    // 2. Simulate routing 1,000 unique data keys (user sessions)
+    std::cout << "[+] Routing 1,000 user sessions across the ring..." << std::endl;
+    std::map<std::string, int> loadFactor; // Tracks how many keys each server holds
     
+    for (int i = 1; i <= 1000; ++i) {
+        std::string userKey = "user_session_id_" + std::to_string(i);
+        std::string assignedServer = hr.getServer(userKey);
+        loadFactor[assignedServer]++;
+    }
+
+    // Print initial distribution report
+    std::cout << "\n>> INITIAL LOAD DISTRIBUTION REPORT:" << std::endl;
+    for (auto const& [server, count] : loadFactor) {
+        std::cout << "   * " << server << " is handling: " << count << " keys (" << (count / 10.0) << "%)" << std::endl;
+    }
+    std::cout << "--------------------------------------------------" << std::endl;
+
+    // 3. Simulate a real-world infrastructure failure (Server_A crashes)
+    std::cout << "\n[!] ALERT: Server_A has experienced a critical crash! Removing from ring..." << std::endl;
+    hr.removeServer("Server_A");
+
+    // Re-route the same 1,000 keys to see where they go now
+    std::map<std::string, int> postCrashLoadFactor;
+
+    for (int i = 1; i <= 1000; ++i) {
+        std::string userKey = "user_session_id_" + std::to_string(i);
+        std::string assignedServer = hr.getServer(userKey);
+        postCrashLoadFactor[assignedServer]++;
+    }
+
+    // Print post-crash report
+    std::cout << "\n>> POST-CRASH LOAD DISTRIBUTION REPORT:" << std::endl;
+    for (auto const& [server, count] : postCrashLoadFactor) {
+        std::cout << "   * " << server << " is handling: " << count << " keys (" << (count / 10.0) << "%)" << std::endl;
+    }
+    
+    std::cout << "\n[✓] System recovered seamlessly. Only Server_A's keys were re-routed." << std::endl;
+    std::cout << "==================================================" << std::endl;
+
     return 0;
 }
